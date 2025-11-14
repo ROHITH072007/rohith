@@ -1,0 +1,140 @@
+#1st we are going to import all the files
+import numpy as np
+import pandas as pd
+import os               #helps to interacting with the operating system
+
+#2nd for audio processing
+import librosa
+
+#3rd for building the model for my code
+import tensorflow as tf
+from tensorflow.keras.models import Sequential
+from tensorflow.keras.layers import Input, Conv2D, MaxPooling2D, Flatten, Dense, Dropout, BatchNormalization
+from tensorflow.keras.utils import to_categorical
+from tensorflow.keras.optimizers import Adam
+#new
+from sklearn.utils import class_weight
+
+#4th for slpitting the data and ending the labels that we are going to use
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import LabelEncoder
+
+#now we are going to define constants and path
+TRAIN_PATH = "/content/train/train/"
+TEST_PATH = "/content/test/test/"
+SAMPLE_SUB_PATH = "/content/sample_submission.csv"  #define sample file
+FIXED_SR = 22050                                    #Sets a fixed Sample Rate of 22,050 Hz. librosa will automatically resample all audio files to this rate, ensuring consistency.
+MAX_DURATION_SEC = 4                                #sets all the audio files of duration 4 sec long
+MAX_LEN_SAMPLES = int(FIXED_SR * MAX_DURATION_SEC)  #calculate the total no. of samples
+N_MELS = 128                                        #no. of Mel Bands to use for spectrogram.This will be height of the image (128 pixels)
+np.random.seed(42)                                  #This makes our code reproducible.
+tf.random.set_seed(42)                              #(for data shuffling, model initialization, etc.) both
+
+#now we are going to load training data paths
+all_filepaths = []           #here are the 2 empty list
+all_labels = []
+class_names = [d for d in os.listdir(TRAIN_PATH) if os.path.isdir(os.path.join(TRAIN_PATH, d))]          #this gets the list of sub folders in Train folder
+for class_name in class_names:                         #this is the outer loop which goes through each class folders
+    class_path = os.path.join(TRAIN_PATH, class_name)
+    for filename in os.listdir(class_path):           #this is the inner loop which goes through every single file in the class folder
+        all_filepaths.append(os.path.join(class_path, filename))    #adds the full path of the file to the empty list
+        all_labels.append(class_name)                      #adds the label of the file to the empty list
+train_df = pd.DataFrame({'filepath': all_filepaths, 'label': all_labels})     #we create a pandas DataFrame from these list which give us a table with 2 column filepath and label
+
+#feature extraction
+def get_mel_spectrogram(filepath):           #defining a function that takes one arguement, filepath
+    try:                                     #error handling if audio file is currupted or librosa fails to load it
+        y, sr = librosa.load(filepath, sr=FIXED_SR)                #error handling if audio file is currupted or librosa fails to load it
+        if len(y) > MAX_LEN_SAMPLES: y = y[:MAX_LEN_SAMPLES]       # This block checks the audio length
+        elif len(y) < MAX_LEN_SAMPLES: y = np.pad(y, (0, MAX_LEN_SAMPLES - len(y)), mode='constant')       #bigger lenght it truncates and smaller ones pads the end with zeros
+        S = librosa.feature.melspectrogram(y=y, sr=sr, n_mels=N_MELS)                      #It converts the 1D audio array y into a 2D Mel Spectrogram array (S)
+        S_db = librosa.power_to_db(S, ref=np.max)                                          #converts the spectrogram's amplitude to a decibel scale
+        return S_db                                                                         #return the final 2D spectrogram array
+    except Exception as e:
+        print(f"Skipping {filepath}: {e}")
+        return None
+
+#extracting the features and processing the data
+#This block loops through our train_df table, row by row
+X_features = []      #to add our 2d spectrogram datas into a list
+y_labels = []
+for index, row in train_df.iterrows():
+    features = get_mel_spectrogram(row['filepath'])     #It calls our new function on each file
+    if features is not None:                             #It checks if the function was successful
+        X_features.append(features)                      #Adds the 2D spectrogram to our X_features list
+        y_labels.append(row['label'])                    #dds the text label to our y_labels list.
+
+#now converting our list into a numpy array
+X = np.array(X_features)
+y = np.array(y_labels)
+
+
+IMG_HEIGHT, IMG_WIDTH = X.shape[1], X.shape[2]
+X = X.reshape(X.shape[0], IMG_HEIGHT, IMG_WIDTH, 1)
+
+le = LabelEncoder()              #Creates a new LabelEncoder object.
+y_encoded = le.fit_transform(y)     #fit: It finds all unique text labels (e.g., dog_bark, drilling...) , It converts the y array of text labels into an array of numbers (e.g., 0, 1, 2, 1, 4....)
+y_categorical = to_categorical(y_encoded, num_classes=len(le.classes_))
+
+#splitting data
+X_train, X_val, y_train, y_val = train_test_split(X, y_categorical, test_size=0.2, random_state=42, stratify=y_categorical)
+
+#random_state=42 :Uses our "seed" to make the shuffle reproducible
+
+#building our model
+model = Sequential([                   #Creates a new model where we will list the layers in order
+    Input(shape=(IMG_HEIGHT, IMG_WIDTH, 1)),
+    Conv2D(32, (3, 3), activation='relu', padding='same'),       #A 2D Convolutional layer with 32 filters, It finds 32 different simple patterns (like edges) in the spectrogram
+    BatchNormalization(),                                        #A layer that normalizes the data to make training faster and more stable
+    MaxPooling2D((2, 2)),                                        #A Pooling layer that shrinks the "image" by half, keeping only the strongest signals
+    Dropout(0.2),
+    Conv2D(64, (3, 3), activation='relu', padding='same'),       #repeating the bolck more time but with more filters,this lets the model build complex patterns on top of the simple ones
+    BatchNormalization(),
+    MaxPooling2D((2, 2)),
+    Dropout(0.25),
+    Conv2D(128, (3, 3), activation='relu', padding='same'),
+    BatchNormalization(),
+    MaxPooling2D((2, 2)),
+    Dropout(0.35),
+    Conv2D(64, (3, 3), activation='relu', padding='same'),
+    BatchNormalization(),
+    MaxPooling2D((2, 2)),
+    Dropout(0.25),
+    Conv2D(32, (3, 3), activation='relu', padding='same'),
+    BatchNormalization(),
+    MaxPooling2D((2, 2)),
+    Dropout(0.25),
+    Flatten(),                                                  #This layer takes the final 3D block of features and "flattens" it into one long 1D vector.
+    Dense(128, activation='relu'),
+    BatchNormalization(),
+    Dropout(0.4),
+    Dense(len(le.classes_), activation='softmax')
+])
+
+#this is the most important path the training and compiling
+from tensorflow.keras.callbacks import EarlyStopping, ReduceLROnPlateau
+
+
+
+
+model.compile(optimizer=Adam(learning_rate=0.0005),    #Sets the Adam optimizer, which controls how the model learns
+              loss='categorical_crossentropy',        #It measures how "wrong" the model's probability predictions are
+              metrics=['accuracy'])                   #Tells the model to report its accuracy
+#1.Stop if val_loss doesn't improve for 5 straight epochs
+early_stopper = EarlyStopping(monitor='val_loss', patience=5,
+                            verbose=1, mode='min',
+                            restore_best_weights=True)
+
+# 2. Reduce learning rate if val_loss plateaus for 3 epochs
+reduce_lr = ReduceLROnPlateau(monitor='val_loss', factor=0.2,
+                            patience=3, verbose=1,
+                            min_lr=0.00001)
+
+history = model.fit(                                  #This single line starts the training.
+    X_train, y_train,
+    epochs=90,                                        #The model will look at the entire training dataset 30 times
+    batch_size=18,                                    #The model will process and learn from 32 audio files at a time as everytime it get shuffles
+    validation_data=(X_val, y_val),
+    verbose=1
+)
+
