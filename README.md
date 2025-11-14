@@ -124,6 +124,9 @@ a)EarlyStopping: Watches the val_loss. If the model's "real exam" score doesn't 
 b)ReduceLROnPlateau: Also watches the val_loss. If the score stalls for 3 epochs (patience=3), it "downshifts" the learning rate by 80% (factor=0.2), allowing the model to make smaller, more precise adjustments.
 
 model.fit starts the training process.
+
 epochs=90: The model will train for a maximum of 90 full passes over the data.
+
 batch_size=18: The model will process and learn from 18 audio files at a time.
+
 validation_data=(X_val, y_val): This provides the "real exam" data, which the model uses to test itself after every epoch.
